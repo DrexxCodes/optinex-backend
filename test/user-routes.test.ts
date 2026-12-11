@@ -329,17 +329,28 @@ describe('withdrawal', () => {
     expect((await send('POST', '/api/withdrawal/request', { amount: 500 })).json()).toEqual({ ok: true, reference: 'REF123' });
   });
 
-  it('status encodes each gatekeeper rule in order', async () => {
+  it('status encodes each gatekeeper rule in order and hides the date until the user qualifies', async () => {
+    h.db.seed('config', [{ key: 'withdrawal', value: { enabledDate: '2099-01-01T00:00:00Z' } }]);
     h.db.onRpc('distinct_active_package_count', () => 2);
-    expect((await get('/api/withdrawal/status')).json()).toMatchObject({ allowed: false, reason: "Withdrawal isn't enabled yet. Check back later." });
-    h.db.seed('config', [{ key: 'withdrawal', value: { enabledDate: '2020-01-01T00:00:00Z' } }]);
-    expect((await get('/api/withdrawal/status')).json().reason).toBe('You must upgrade your account to access withdrawals.');
+    // Not upgraded: told to upgrade, date hidden.
+    let r = (await get('/api/withdrawal/status')).json();
+    expect(r).toMatchObject({ allowed: false, canViewDate: false, enabledDate: null, reason: 'You must upgrade your account to access withdrawals.' });
     Object.assign(profile(), { account_tier: 'upgraded' });
-    expect((await get('/api/withdrawal/status')).json().reason).toBe('A paid package is required before you can withdraw.');
+    r = (await get('/api/withdrawal/status')).json();
+    expect(r).toMatchObject({ canViewDate: false, enabledDate: null, reason: 'A paid package is required before you can withdraw.' });
+    // Upgraded + paid but only 1 active package: date still hidden.
     Object.assign(profile(), { package_status: 'Active' });
     h.db.onRpc('distinct_active_package_count', () => 1);
-    expect((await get('/api/withdrawal/status')).json().reason).toBe('You need at least 2 different packages before you can withdraw.');
+    r = (await get('/api/withdrawal/status')).json();
+    expect(r).toMatchObject({ canViewDate: false, enabledDate: null });
+    expect(r.reason).toContain('at least 2 different active packages');
+    // Upgraded + 2 active packages: date revealed, still locked until it passes.
     h.db.onRpc('distinct_active_package_count', () => 2);
-    expect((await get('/api/withdrawal/status')).json()).toMatchObject({ allowed: true, reason: null, walletAmount: 5000 });
+    r = (await get('/api/withdrawal/status')).json();
+    expect(r).toMatchObject({ allowed: false, canViewDate: true, reason: "Withdrawal isn't enabled yet. Check back later." });
+    expect(r.enabledDate).toBe('2099-01-01T00:00:00.000Z');
+    // Date reached: allowed.
+    h.db.rows('config').find((c) => c.key === 'withdrawal')!.value = { enabledDate: '2020-01-01T00:00:00Z' };
+    expect((await get('/api/withdrawal/status')).json()).toMatchObject({ allowed: true, reason: null, canViewDate: true, walletAmount: 5000 });
   });
 });

@@ -93,16 +93,22 @@ const withdrawalRoutes: FastifyPluginAsync = async (app) => {
     const distinctPackageCount = hasPaidPackage ? await eligibility.distinctActivePackageCount(uid) : 0;
     const hasEnoughPackages = distinctPackageCount >= MIN_DISTINCT_PACKAGES;
 
+    // The super-admin's withdrawal date is only revealed to users who are upgraded AND hold at least
+    // MIN_DISTINCT_PACKAGES active packages. Everyone else gets `enabledDate: null` (never the real value),
+    // and a reason that tells them what to do next instead of hinting at the date.
+    const canViewDate = isUpgraded && hasEnoughPackages;
+
     let reason: string | null = null;
-    if (!enabledDate || !dateThresholdReached) reason = "Withdrawal isn't enabled yet. Check back later.";
-    else if (!isUpgraded) reason = 'You must upgrade your account to access withdrawals.';
+    if (!isUpgraded) reason = 'You must upgrade your account to access withdrawals.';
     else if (!hasPaidPackage) reason = 'A paid package is required before you can withdraw.';
-    else if (!hasEnoughPackages) reason = `You need at least ${MIN_DISTINCT_PACKAGES} different packages before you can withdraw.`;
+    else if (!hasEnoughPackages) reason = `You need at least ${MIN_DISTINCT_PACKAGES} different active packages to see the withdrawal date and withdraw.`;
+    else if (!enabledDate || !dateThresholdReached) reason = "Withdrawal isn't enabled yet. Check back later.";
 
     return {
       allowed: !reason,
       reason,
-      enabledDate,
+      canViewDate,
+      enabledDate: canViewDate ? enabledDate : null,
       packageStatus: user?.package_status ?? 'Free',
       payoutMethod: user?.payout_method ?? null,
       walletAmount: num(user?.wallet_amount)
